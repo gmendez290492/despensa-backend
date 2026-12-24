@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -130,13 +130,21 @@ class PantryRepository:
         *,
         category_id: UUID | None = None,
         search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
     ) -> Sequence[Product]:
         stmt = select(Product)
         if category_id:
             stmt = stmt.where(Product.category_id == category_id)
         if search:
-            stmt = stmt.where(Product.name.ilike(f"%{search}%"))
-        stmt = stmt.order_by(Product.name.asc())
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            stmt = stmt.where(
+                or_(
+                    Product.name.ilike(f"%{escaped}%", escape="\\"),
+                    Product.barcode == search,
+                )
+            )
+        stmt = stmt.order_by(Product.name.asc()).limit(limit).offset(offset)
         result = await self.session.execute(stmt)
         return result.scalars().all()
 

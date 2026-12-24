@@ -244,3 +244,143 @@ async def test_fefo_consumption_engine(api_client: AsyncClient) -> None:
     )
     assert over_res.status_code == 400
     assert over_res.json()["type"] == "https://despensa.api/errors/insufficient-stock"
+
+
+@pytest.mark.asyncio
+async def test_batch_rejects_expiration_before_purchase_date(api_client: AsyncClient) -> None:
+    """Issue #13: expiration_date < purchase_date debe responder 422 problem+json."""
+    token = await get_auth_token_for_user(
+        api_client, f"dates_{uuid4().hex[:6]}@example.com", "Date Validator"
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    pantry_res = await api_client.post(
+        "/api/v1/pantries", json={"name": "Cocina Fechas"}, headers=headers
+    )
+    pantry_id = pantry_res.json()["id"]
+    location_id = (
+        await api_client.get(f"/api/v1/pantries/{pantry_id}/locations", headers=headers)
+    ).json()[0]["id"]
+    category_id = (await api_client.get("/api/v1/categories")).json()[0]["id"]
+
+    prod_res = await api_client.post(
+        "/api/v1/products",
+        json={
+            "category_id": category_id,
+            "name": f"Yogurt {uuid4().hex[:6]}",
+            "base_unit_code": "l",
+        },
+        headers=headers,
+    )
+    product_id = prod_res.json()["id"]
+
+    res = await api_client.post(
+        f"/api/v1/pantries/{pantry_id}/batches",
+        json={
+            "location_id": location_id,
+            "product_id": product_id,
+            "unit_code": "l",
+            "quantity": 1.0,
+            "purchase_date": "2026-12-10",
+            "expiration_date": "2026-12-01",
+        },
+        headers=headers,
+    )
+    assert res.status_code == 422
+    assert res.headers["content-type"].startswith("application/problem+json")
+    body = res.json()
+    assert body["type"] == "https://despensa.api/errors/validation-error"
+    assert body["status"] == 422
+
+
+@pytest.mark.asyncio
+async def test_products_search_escapes_wildcards_matches_barcode_and_paginates(
+    api_client: AsyncClient,
+) -> None:
+    """Issue #13: escape de %/_, búsqueda exacta por barcode y paginación limit/offset."""
+    token = await get_auth_token_for_user(
+        api_client, f"search_{uuid4().hex[:6]}@example.com", "Search Tester"
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    category_id = (await api_client.get("/api/v1/categories")).json()[0]["id"]
+
+    tag = uuid4().hex[:6]
+    barcode = f"750100{uuid4().hex[:7]}"
+
+    p_percent = await api_client.post(
+        "/api/v1/products",
+        json={
+            "category_id": category_id,
+            "name": f"Leche 50% grasa {tag}",
+            "base_unit_code": "l",
+        },
+        headers=headers,
+    )
+    assert p_percent.status_code == 201
+    percent_id = p_percent.json()["id"]
+
+    p_underscore = await api_client.post(
+        "/api/v1/products",
+        json={
+            "category_id": category_id,
+            "name": f"Avena_integral {tag}",
+            "base_unit_code": "kg",
+        },
+        headers=headers,
+    )
+    assert p_underscore.status_code == 201
+    underscore_id = p_underscore.json()["id"]
+
+    p_barcode = await api_client.post(
+        "/api/v1/products",
+        json={
+            "category_id": category_id,
+            "name": f"Cereal sin coincidencia {tag}",
+            "barcode": barcode,
+            "base_unit_code": "kg",
+        },
+        headers=headers,
+    )
+    assert p_barcode.status_code == 201
+    barcode_id = p_barcode.json()["id"]
+
+    # 1. Comodines sin escapar: q=% y q=_ solo devuelven coincidencias literales.
+    res_pct = await api_client.get("/api/v1/products", params={"q": "%"})
+    assert res_pct.status_code == 200
+    pct_ids = {item["id"] for item in res_pct.json()}
+    assert percent_id in pct_ids
+    assert underscore_id not in pct_ids
+    assert barcode_id not in pct_ids
+
+    res_literal = await api_client.get("/api/v1/products", params={"q": f"50% grasa {tag}"})
+    assert res_literal.status_code == 200
+    assert [item["id"] for item in res_literal.json()] == [percent_id]
+
+    res_under = await api_client.get("/api/v1/products", params={"q": "_"})
+    assert res_under.status_code == 200
+    under_ids = {item["id"] for item in res_under.json()}
+    assert underscore_id in under_ids
+    assert percent_id not in under_ids
+    assert barcode_id not in under_ids
+
+    # 2. Búsqueda exacta por código de barras.
+    res_bc = await api_client.get("/api/v1/products", params={"q": barcode})
+    assert res_bc.status_code == 200
+    assert [item["id"] for item in res_bc.json()] == [barcode_id]
+
+    # 3. Paginación con limit y offset (ordenado por nombre ascendente).
+    page1 = await api_client.get("/api/v1/products", params={"q": tag, "limit": 2, "offset": 0})
+    page2 = await api_client.get("/api/v1/products", params={"q": tag, "limit": 2, "offset": 2})
+    assert page1.status_code == 200
+    assert page2.status_code == 200
+    ids_p1 = [item["id"] for item in page1.json()]
+    ids_p2 = [item["id"] for item in page2.json()]
+    assert len(ids_p1) == 2
+    assert len(ids_p2) == 1
+    assert set(ids_p1) | set(ids_p2) == {percent_id, underscore_id, barcode_id}
+
+    # 4. Límites inválidos -> 422 problem+json.
+    bad_limit = await api_client.get("/api/v1/products", params={"limit": 101})
+    assert bad_limit.status_code == 422
+    bad_offset = await api_client.get("/api/v1/products", params={"offset": -1})
+    assert bad_offset.status_code == 422

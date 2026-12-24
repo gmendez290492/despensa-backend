@@ -219,17 +219,19 @@ async def test_expiration_scanner_idempotency_and_thresholds(
     )
 
     # Lote 4: Venció ayer (VENCIDO / SPOILED) -> Debe alertar
-    await api_client.post(
+    batch4_res = await api_client.post(
         f"/api/v1/pantries/{pantry_id}/batches",
         json={
             "location_id": location_id,
             "product_id": product_id,
             "unit_code": "kg",
             "quantity": 0.5,
+            "purchase_date": str(today - timedelta(days=5)),
             "expiration_date": str(today - timedelta(days=1)),
         },
         headers=headers,
     )
+    assert batch4_res.status_code == 201
 
     # PRIMER ESCANEO: Debe generar exactamente 3 alertas (Lote 1, Lote 2, Lote 4)
     scan_res1 = await api_client.post("/api/v1/notifications/scan", headers=headers)

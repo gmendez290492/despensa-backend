@@ -226,10 +226,20 @@ async def create_product(
 async def list_products(
     service: PantryServiceDep,
     category_id: UUID | None = None,
-    q: str | None = Query(default=None, description="Término de búsqueda"),
+    q: str | None = Query(
+        default=None,
+        description="Término de búsqueda por nombre o código de barras exacto",
+    ),
+    limit: int = Query(default=50, ge=1, le=100, description="Máximo de resultados a devolver"),
+    offset: int = Query(default=0, ge=0, description="Desplazamiento para paginación"),
 ) -> list[ProductResponse]:
-    """Busca productos por categoría o por texto."""
-    products = await service.pantry_repo.list_products(category_id=category_id, search=q)
+    """Busca productos por categoría, nombre o código de barras exacto con paginación."""
+    products = await service.pantry_repo.list_products(
+        category_id=category_id,
+        search=q,
+        limit=limit,
+        offset=offset,
+    )
     return [ProductResponse.model_validate(p) for p in products]
 
 
