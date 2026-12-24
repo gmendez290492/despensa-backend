@@ -2,10 +2,10 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class PantryCreateRequest(BaseModel):
@@ -152,13 +152,11 @@ class FoodBatchCreateRequest(BaseModel):
     def clean_unit(cls, value: str) -> str:
         return value.strip().lower()
 
-    @field_validator("expiration_date")
-    @classmethod
-    def validate_dates(cls, expiration: date, info: ValidationInfo) -> date:
-        purchase = info.data.get("purchase_date")
-        if purchase and expiration < purchase:
+    @model_validator(mode="after")
+    def validate_dates(self) -> Self:
+        if self.expiration_date < self.purchase_date:
             raise ValueError("La fecha de vencimiento no puede ser anterior a la fecha de compra.")
-        return expiration
+        return self
 
 
 class FoodBatchResponse(BaseModel):
