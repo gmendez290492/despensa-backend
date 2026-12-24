@@ -110,6 +110,13 @@ services:
       DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
       # Local: confía en los rangos privados (gateway de Docker/Rancher). Nunca usar "*" fuera de local.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      # Visión por IA multi-proveedor (mock por defecto sin API key)
+      VISION_BACKEND: ${VISION_BACKEND:-mock}
+      VISION_MODEL: ${VISION_MODEL:-}
+      VISION_API_KEY: ${VISION_API_KEY:-}
+      VISION_BASE_URL: ${VISION_BASE_URL:-}
+      VISION_RATE_LIMIT_MAX_ATTEMPTS: ${VISION_RATE_LIMIT_MAX_ATTEMPTS:-20}
+      VISION_RATE_LIMIT_WINDOW_SECONDS: ${VISION_RATE_LIMIT_WINDOW_SECONDS:-60}
       PYTHONPATH: /app/src
     ports:
       - "8000:8000"

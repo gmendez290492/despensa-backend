@@ -67,3 +67,19 @@ class AlreadyPantryMemberError(DomainError):
     status_code = status.HTTP_409_CONFLICT
     error_type = "already-pantry-member"
     title = "Already Pantry Member"
+
+
+class InvalidVisionImageError(DomainError):
+    """La imagen enviada para análisis no es válida o excede el tamaño máximo."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    error_type = "invalid-vision-image"
+    title = "Invalid Vision Image"
+
+
+class VisionProviderUnavailableError(DomainError):
+    """El proveedor externo de visión por IA no respondió o falló."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    error_type = "vision-provider-unavailable"
+    title = "Vision Provider Unavailable"

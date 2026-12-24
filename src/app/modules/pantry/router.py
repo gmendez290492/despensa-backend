@@ -6,16 +6,25 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import JSONResponse
 
+from app.core.config import Settings, settings_dependency
+from app.core.exceptions import RateLimitExceededError
 from app.core.idempotency import IdempotencyDep, idempotency_responses
-from app.modules.pantry.dependencies import PantryServiceDep
+from app.core.openapi import problem_responses
+from app.modules.pantry.dependencies import (
+    PantryServiceDep,
+    VisionAnalyzerDep,
+    enforce_vision_rate_limit,
+)
 from app.modules.pantry.exceptions import (
     AlreadyPantryMemberError,
     InsufficientStockError,
     InvalidInviteCodeError,
+    InvalidVisionImageError,
     LocationNotFoundError,
     PantryAccessDeniedError,
     ProductNotFoundError,
     UnitNotFoundError,
+    VisionProviderUnavailableError,
 )
 from app.modules.pantry.schemas import (
     CategoryResponse,
@@ -30,6 +39,8 @@ from app.modules.pantry.schemas import (
     PantryResponse,
     ProductCreateRequest,
     ProductResponse,
+    VisionAnalyzeRequest,
+    VisionAnalyzeResponse,
 )
 from app.modules.users.dependencies import get_current_user
 from app.modules.users.models import User
@@ -326,4 +337,34 @@ async def consume_product(
             user_id=current_user.id,
             correlation_id=correlation_id,
         ),
+    )
+
+
+# --- VISIÓN POR IA MULTI-PROVEEDOR ---
+
+
+@router.post(
+    "/pantry/vision/analyze",
+    response_model=VisionAnalyzeResponse,
+    summary="Analizar imagen de alimentos con IA (multi-proveedor)",
+    dependencies=[Depends(enforce_vision_rate_limit)],
+    responses=problem_responses(
+        InvalidVisionImageError,
+        RateLimitExceededError,
+        VisionProviderUnavailableError,
+    ),
+)
+async def analyze_pantry_image(
+    payload: VisionAnalyzeRequest,
+    current_user: CurrentUserDep,
+    service: PantryServiceDep,
+    analyzer: VisionAnalyzerDep,
+    settings: Annotated[Settings, Depends(settings_dependency)],
+) -> VisionAnalyzeResponse:
+    """Extrae productos candidatos de una foto sin persistirla y los cruza con el catálogo."""
+    _ = current_user
+    return await service.analyze_pantry_image(
+        payload,
+        analyzer=analyzer,
+        max_image_bytes=settings.vision_max_image_bytes,
     )
