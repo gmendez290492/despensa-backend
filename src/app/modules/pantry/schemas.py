@@ -206,3 +206,36 @@ class ConsumeResultResponse(BaseModel):
     consumed_quantity: Decimal
     remaining_stock: Decimal
     batches_affected: list[BatchConsumeDetail]
+
+
+class VisionAnalyzeRequest(BaseModel):
+    """Imagen comprimida en base64 para extraer productos candidatos con IA."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_base64: str = Field(min_length=16, max_length=6_000_000)
+    mime_type: Literal["image/jpeg", "image/png", "image/webp"] = "image/jpeg"
+
+
+class VisionCandidateItem(BaseModel):
+    """Borrador de producto detectado por IA, enriquecido con matching del catálogo."""
+
+    name: str
+    category_guess: str | None = None
+    matched_category_id: UUID | None = None
+    matched_product_id: UUID | None = None
+    matched_product_name: str | None = None
+    quantity: Decimal
+    unit_code: str
+    barcode: str | None = None
+    expiration_date: date | None = None
+    estimated_shelf_life_days: int
+    confidence: float
+
+
+class VisionAnalyzeResponse(BaseModel):
+    """Respuesta del análisis de imagen por IA."""
+
+    provider: str
+    model: str
+    items: list[VisionCandidateItem]

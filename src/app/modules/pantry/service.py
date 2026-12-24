@@ -1,6 +1,9 @@
 """Lógica de negocio y motor FEFO del módulo pantry con protección IDOR."""
 
+import base64
+import binascii
 import secrets
+import unicodedata
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
@@ -13,10 +16,12 @@ from app.modules.pantry.exceptions import (
     AlreadyPantryMemberError,
     InsufficientStockError,
     InvalidInviteCodeError,
+    InvalidVisionImageError,
     LocationNotFoundError,
     PantryAccessDeniedError,
     ProductNotFoundError,
     UnitNotFoundError,
+    VisionProviderUnavailableError,
 )
 from app.modules.pantry.models import FoodBatch, Location, Pantry, PantryMember, Product
 from app.modules.pantry.repository import PantryRepository
@@ -29,9 +34,14 @@ from app.modules.pantry.schemas import (
     LocationCreateRequest,
     PantryCreateRequest,
     ProductCreateRequest,
+    VisionAnalyzeRequest,
+    VisionAnalyzeResponse,
+    VisionCandidateItem,
 )
+from app.shared.adapters.vision import VisionAdapterError
 from app.shared.events import EventEnvelope
 from app.shared.outbox import OutboxRepository
+from app.shared.ports import VisionAnalyzer
 
 
 def calcular_semaforo(dias: int) -> Literal["VENCIDO", "CRÍTICO", "PRECAUCIÓN", "ÓPTIMO"]:
@@ -403,4 +413,100 @@ class PantryService:
             consumed_quantity=data.quantity,
             remaining_stock=remaining_total,
             batches_affected=affected_details,
+        )
+
+    @staticmethod
+    def _normalize_text(value: str) -> str:
+        nfkd = unicodedata.normalize("NFKD", value.strip().lower())
+        return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+    @staticmethod
+    def _decode_vision_image(raw_base64: str, *, max_bytes: int) -> bytes:
+        payload = raw_base64.strip()
+        if "," in payload and payload.startswith("data:"):
+            payload = payload.split(",", 1)[1]
+        try:
+            decoded = base64.b64decode(payload, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise InvalidVisionImageError("La imagen no tiene un formato base64 válido.") from exc
+        if not decoded:
+            raise InvalidVisionImageError("La imagen está vacía.")
+        if len(decoded) > max_bytes:
+            raise InvalidVisionImageError(
+                f"La imagen excede el tamaño máximo permitido ({max_bytes} bytes)."
+            )
+        return decoded
+
+    async def analyze_pantry_image(
+        self,
+        data: VisionAnalyzeRequest,
+        *,
+        analyzer: VisionAnalyzer,
+        max_image_bytes: int,
+    ) -> VisionAnalyzeResponse:
+        """Analiza una foto con el puerto VisionAnalyzer y la cruza con categorías/productos."""
+        image_bytes = self._decode_vision_image(data.image_base64, max_bytes=max_image_bytes)
+        categories = await self.pantry_repo.list_categories()
+        allowed_units = ("pza", "g", "kg", "ml", "l")
+
+        try:
+            output = await analyzer.analyze_pantry_image(
+                image_bytes=image_bytes,
+                mime_type=data.mime_type,
+                allowed_categories=[c.name for c in categories],
+                allowed_units=allowed_units,
+            )
+        except VisionAdapterError as exc:
+            raise VisionProviderUnavailableError(str(exc)) from exc
+
+        normalized_categories = [(self._normalize_text(c.name), c) for c in categories]
+        candidates: list[VisionCandidateItem] = []
+
+        for item in output.items:
+            matched_cat_id: UUID | None = None
+            if item.category_guess:
+                norm_guess = self._normalize_text(item.category_guess)
+                for norm_name, category in normalized_categories:
+                    if (
+                        norm_name == norm_guess
+                        or norm_guess in norm_name
+                        or norm_name in norm_guess
+                    ):
+                        matched_cat_id = category.id
+                        break
+
+            matched_product: Product | None = None
+            if item.barcode:
+                by_barcode = await self.pantry_repo.list_products(search=item.barcode, limit=5)
+                matched_product = next((p for p in by_barcode if p.barcode == item.barcode), None)
+            if matched_product is None:
+                by_name = await self.pantry_repo.list_products(search=item.name, limit=5)
+                norm_item = self._normalize_text(item.name)
+                matched_product = next(
+                    (p for p in by_name if self._normalize_text(p.name) == norm_item),
+                    by_name[0] if len(by_name) == 1 else None,
+                )
+
+            candidates.append(
+                VisionCandidateItem(
+                    name=item.name,
+                    category_guess=item.category_guess,
+                    matched_category_id=(
+                        matched_product.category_id if matched_product else matched_cat_id
+                    ),
+                    matched_product_id=matched_product.id if matched_product else None,
+                    matched_product_name=matched_product.name if matched_product else None,
+                    quantity=item.quantity,
+                    unit_code=item.unit_code,
+                    barcode=item.barcode,
+                    expiration_date=item.expiration_date,
+                    estimated_shelf_life_days=item.estimated_shelf_life_days,
+                    confidence=item.confidence,
+                )
+            )
+
+        return VisionAnalyzeResponse(
+            provider=output.provider,
+            model=output.model,
+            items=candidates,
         )

@@ -90,6 +90,16 @@ class Settings(BaseSettings):
     aws_secret_access_key: str = Field(default="mock_secret", repr=False)
     s3_bucket_name: str = "despensa-media-local"
 
+    # Visión por IA multi-proveedor (mock | gemini | anthropic | openai_compatible)
+    vision_backend: Literal["mock", "gemini", "anthropic", "openai_compatible"] = "mock"
+    vision_model: str = ""
+    vision_api_key: str = Field(default="", repr=False)
+    vision_base_url: str = ""
+    vision_timeout_seconds: float = Field(default=30.0, gt=0)
+    vision_max_image_bytes: int = Field(default=4 * 1024 * 1024, ge=65_536)
+    vision_rate_limit_max_attempts: int = 20
+    vision_rate_limit_window_seconds: int = 60
+
     @model_validator(mode="after")
     def _require_aws_messaging_targets(self) -> "Settings":
         if self.messaging_backend == "aws" and not (
@@ -97,6 +107,18 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "MESSAGING_BACKEND=aws requiere SNS_TOPIC_ARN y SQS_NOTIFICATIONS_QUEUE_URL.",
+            )
+        if self.vision_backend in ("gemini", "anthropic") and not self.vision_api_key.strip():
+            raise ValueError(
+                f"VISION_BACKEND={self.vision_backend} requiere configurar VISION_API_KEY.",
+            )
+        if (
+            self.vision_backend == "openai_compatible"
+            and not self.vision_api_key.strip()
+            and not self.vision_base_url.strip()
+        ):
+            raise ValueError(
+                "VISION_BACKEND=openai_compatible requiere VISION_API_KEY o VISION_BASE_URL.",
             )
         return self
 
